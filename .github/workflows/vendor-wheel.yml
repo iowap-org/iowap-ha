@@ -42,7 +42,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          REL=$(gh api repos/iowap-org/iowap-node/releases --jq '[.[] | select(.tag_name | startswith("wheel-v"))] | sort_by(.created_at) | reverse | .[0] // empty')
+          REL=$(gh api --paginate repos/iowap-org/iowap-node/releases --jq '[.[] | select(.tag_name | startswith("wheel-v"))] | sort_by(.created_at) | reverse | .[0] // empty')
           if [ -z "$REL" ]; then
             echo "No wheel-v* release found — nothing to do"
             exit 0
@@ -51,6 +51,15 @@ jobs:
           VER=${TAG#wheel-v}
           ASSET="iowap_node-${VER}-py3-none-any.whl"
           URL=$(echo "$REL" | jq -r --arg a "$ASSET" '.assets[] | select(.name == $a) | .browser_download_url')
+          if [ -z "$URL" ]; then
+            # Loud no-op: the latest wheel-v* release exists but the expected
+            # .whl asset is missing (upload failed / renamed). Without this
+            # guard the run silently no-opped green — an operator could not
+            # tell "already current" from "release asset broken".
+            echo "::warning::release ${TAG} has no asset ${ASSET} — skipping vendor; inspect the release on iowap-org/iowap-node"
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "ver=$VER" >> "$GITHUB_OUTPUT"
           echo "asset_url=$URL" >> "$GITHUB_OUTPUT"
@@ -116,5 +125,7 @@ jobs:
           echo "Triggered Build app images run: https://github.com/iowap-org/iowap-ha/actions/runs/$RUN"
 
       - name: Summary
-        if: steps.compare.outputs.changed == 'true'
-        run: echo "Vendored iowap-node ${{ steps.wheel.outputs.ver }}" >> "$GITHUB_STEP_SUMMARY"
+        if: always()
+        run: |
+          VENDORED=$(ls iowap/vendor/ | grep -oP 'iowap_node-\K[0-9.]+(?=-py3-none-any\.whl)' | head -1)
+          echo "Vendor wheel: vendored=${VENDORED} latest_tag=${{ steps.wheel.outputs.tag || 'none' }} changed=${{ steps.compare.outputs.changed || 'false' }}" >> "$GITHUB_STEP_SUMMARY"
